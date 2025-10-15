@@ -1,0 +1,30 @@
+# macOS
+.DS_Store
+
+# Editor directories and files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Temporary files
+*.log
+*.tmp
+
+# Node modules
+node_modules/
+
+# Distribution files
+dist/
+*.zip
+
+# Build artifacts
+*.tsbuildinfo
+
+# Keep original JS files for reference (now using TS)
+background.js.bak
+content/content.js.bak
+sidepanel/sidepanel.js.bak
+sidepanel/sidepanel.html.bak
+
