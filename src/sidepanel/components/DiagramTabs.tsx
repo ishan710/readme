@@ -1,19 +1,21 @@
-import React, { useState, useEffect, useRef } from 'react';
-import mermaid from 'mermaid';
+import React, { useState, useEffect } from 'react';
+import { Node, Edge } from 'reactflow';
+import { FlowDiagram } from './FlowDiagram';
+import { createNodesAndEdges, layoutNodes, DiagramData } from '../utils/diagramUtils';
 import type { ArticleData, TabName } from '@/types';
 
 interface DiagramTabsProps {
   articleData: ArticleData;
   apiKey: string;
-  callOpenAI: (prompt: string, temperature?: number) => Promise<string>;
+  callOpenAI: (prompt: string, temperature?: number, systemPrompt?: string) => Promise<string>;
 }
 
 export const DiagramTabs: React.FC<DiagramTabsProps> = ({ articleData, apiKey, callOpenAI }) => {
   const [activeTab, setActiveTab] = useState<TabName>('structure');
-  const [diagrams, setDiagrams] = useState<Record<TabName, string>>({
-    structure: '',
-    keypoints: '',
-    concepts: ''
+  const [diagrams, setDiagrams] = useState<Record<TabName, { nodes: Node[]; edges: Edge[] }>>({
+    structure: { nodes: [], edges: [] },
+    keypoints: { nodes: [], edges: [] },
+    concepts: { nodes: [], edges: [] }
   });
   const [loading, setLoading] = useState<Record<TabName, boolean>>({
     structure: true,
@@ -25,21 +27,8 @@ export const DiagramTabs: React.FC<DiagramTabsProps> = ({ articleData, apiKey, c
     keypoints: null,
     concepts: null
   });
-
-  const diagramRefs = useRef<Record<TabName, HTMLDivElement | null>>({
-    structure: null,
-    keypoints: null,
-    concepts: null
-  });
-
-  useEffect(() => {
-    mermaid.initialize({
-      startOnLoad: false,
-      theme: 'default',
-      securityLevel: 'loose',
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
-    });
-  }, []);
+  const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set());
+  const [expandingNode, setExpandingNode] = useState<string | null>(null);
 
   useEffect(() => {
     if (articleData && apiKey) {
@@ -64,13 +53,13 @@ export const DiagramTabs: React.FC<DiagramTabsProps> = ({ articleData, apiKey, c
 
     try {
       const prompt = getPromptForType(type, title, content);
-      const mermaidCode = await callOpenAI(prompt, 0.3);
-      const cleanedCode = cleanMermaidCode(mermaidCode);
+      const systemPrompt = 'You are an expert at analyzing articles and extracting structured information. Always return ONLY valid JSON with no markdown formatting or explanations.';
       
-      const diagramId = `mermaid-${type}-${Date.now()}`;
-      const { svg } = await mermaid.render(diagramId, cleanedCode);
+      const jsonResponse = await callOpenAI(prompt, 0.3, systemPrompt);
+      const data: DiagramData = JSON.parse(jsonResponse);
       
-      setDiagrams(prev => ({ ...prev, [type]: svg }));
+      const { nodes, edges } = createNodesAndEdges(data, type);
+      setDiagrams(prev => ({ ...prev, [type]: { nodes, edges } }));
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : 'Unknown error';
       setErrors(prev => ({ ...prev, [type]: errorMsg }));
@@ -79,62 +68,200 @@ export const DiagramTabs: React.FC<DiagramTabsProps> = ({ articleData, apiKey, c
     }
   };
 
+  const handleNodeClick = async (nodeId: string, nodeLabel: string) => {
+    // Check if node is already expanded - if so, collapse it
+    if (expandedNodes.has(nodeId)) {
+      collapseNode(nodeId);
+      return;
+    }
+    
+    setExpandingNode(nodeId);
+    
+    try {
+      const title = articleData.article.title;
+      const content = articleData.article.content.substring(0, 8000);
+      
+      const prompt = `Article Title: ${title}\n\nArticle Content:\n${content}\n\nThe user clicked on this topic: "${nodeLabel}"\n\nProvide 3-4 detailed sub-points or aspects of this topic. Return JSON:\n\n{"nodes": [{"id": "sub1", "label": "Detail 1"}, {"id": "sub2", "label": "Detail 2"}], "edges": [{"from": "${nodeId}", "to": "sub1"}, {"from": "${nodeId}", "to": "sub2"}]}\n\nRules:\n- Create 3-4 sub-nodes\n- Keep labels under 60 characters\n- Use IDs like ${nodeId}_1, ${nodeId}_2, etc\n- All edges should connect FROM "${nodeId}"\n- Return ONLY JSON`;
+      
+      const systemPrompt = 'You are an expert at breaking down topics into detailed sub-points. Always return ONLY valid JSON.';
+      
+      const jsonResponse = await callOpenAI(prompt, 0.3, systemPrompt);
+      const data: DiagramData = JSON.parse(jsonResponse);
+      
+      // Create new nodes and edges
+      const newNodes: Node[] = data.nodes.map((node) => ({
+        id: node.id,
+        type: 'default',
+        position: { x: 0, y: 0 },
+        data: { label: node.label },
+        style: {
+          padding: '10px 14px',
+          borderRadius: '6px',
+          fontSize: '12px',
+          background: '#f0fdf4',
+          borderColor: '#86efac',
+          color: '#166534',
+          border: '2px solid',
+        },
+      }));
+      
+      const newEdges: Edge[] = data.edges.map((edge) => ({
+        id: `e-${edge.from}-${edge.to}`,
+        source: edge.from,
+        target: edge.to,
+        animated: true,
+        style: { stroke: '#86efac', strokeWidth: 2 },
+      }));
+      
+      // Update current diagram with new nodes
+      const currentDiagram = diagrams[activeTab];
+      const updatedNodes = [...currentDiagram.nodes, ...newNodes];
+      const updatedEdges = [...currentDiagram.edges, ...newEdges];
+      
+      // Mark parent node as expanded
+      const nodesWithExpanded = updatedNodes.map(n => 
+        n.id === nodeId ? { ...n, data: { ...n.data, expanded: true } } : n
+      );
+      
+      // Re-layout (always vertical/top-to-bottom)
+      const { nodes: layoutedNodes, edges: layoutedEdges } = layoutNodes(nodesWithExpanded, updatedEdges, 'TB');
+      
+      setDiagrams(prev => ({
+        ...prev,
+        [activeTab]: { nodes: layoutedNodes, edges: layoutedEdges }
+      }));
+      
+      setExpandedNodes(prev => new Set(prev).add(nodeId));
+    } catch (error) {
+      console.error('Error expanding node:', error);
+    } finally {
+      setExpandingNode(null);
+    }
+  };
+
+  const collapseNode = (nodeId: string) => {
+    const currentDiagram = diagrams[activeTab];
+    
+    // Find all child nodes (nodes connected from this node)
+    const childNodeIds = new Set<string>();
+    const findChildren = (parentId: string) => {
+      currentDiagram.edges.forEach(edge => {
+        if (edge.source === parentId) {
+          childNodeIds.add(edge.target);
+          findChildren(edge.target); // Recursively find nested children
+        }
+      });
+    };
+    findChildren(nodeId);
+    
+    // Remove child nodes and their edges
+    const filteredNodes = currentDiagram.nodes.filter(n => !childNodeIds.has(n.id));
+    const filteredEdges = currentDiagram.edges.filter(e => 
+      !childNodeIds.has(e.source) && !childNodeIds.has(e.target)
+    );
+    
+    // Mark parent as not expanded
+    const nodesWithCollapsed = filteredNodes.map(n => 
+      n.id === nodeId ? { ...n, data: { ...n.data, expanded: false } } : n
+    );
+    
+    // Re-layout
+    const { nodes: layoutedNodes, edges: layoutedEdges } = layoutNodes(nodesWithCollapsed, filteredEdges, 'TB');
+    
+    setDiagrams(prev => ({
+      ...prev,
+      [activeTab]: { nodes: layoutedNodes, edges: layoutedEdges }
+    }));
+    
+    // Remove from expanded set
+    const newExpandedNodes = new Set(expandedNodes);
+    newExpandedNodes.delete(nodeId);
+    childNodeIds.forEach(id => newExpandedNodes.delete(id));
+    setExpandedNodes(newExpandedNodes);
+  };
+
   const getPromptForType = (type: TabName, title: string, content: string): string => {
     const basePrompt = `Article Title: ${title}\n\nArticle Content:\n${content}\n\n`;
 
     switch (type) {
       case 'structure':
-        return basePrompt + `Generate ONLY valid Mermaid syntax for a flowchart (graph TD) that shows the article's structure with main topic, sections, and subsections. Use simple, clear node labels (max 50 chars each). Include 5-10 nodes maximum. 
+        return basePrompt + `Analyze the article structure IN READING ORDER (top to bottom as it appears in the document) and return JSON for a hierarchical diagram.
+
+Return format:
+{
+  "nodes": [
+    {"id": "root", "label": "Main Topic", "type": "main"},
+    {"id": "s1", "label": "First Section (as it appears)"},
+    {"id": "s2", "label": "Second Section"},
+    {"id": "s3", "label": "Third Section"}
+  ],
+  "edges": [
+    {"from": "root", "to": "s1"},
+    {"from": "root", "to": "s2"},
+    {"from": "root", "to": "s3"}
+  ]
+}
 
 Rules:
-- Start with: graph TD
-- Use format: NodeID["Label Text"]
-- Connect with: NodeID1 --> NodeID2
+- Follow document reading order (top to bottom)
+- Create 5-10 nodes max
 - Keep labels under 50 characters
-- Use meaningful node IDs (A, B, C, etc or Topic, Section1, etc)
-- No special characters in labels except spaces
-- Return ONLY the Mermaid code, no explanations`;
+- Use sequential IDs (s1, s2, s3... in order)
+- Mark main topic with "type": "main"
+- Return ONLY JSON, no explanations`;
 
       case 'keypoints':
-        return basePrompt + `Generate ONLY valid Mermaid syntax for a left-to-right flowchart (graph LR) showing the flow of 4-6 key points from the article.
+        return basePrompt + `Extract 4-6 key points IN THE ORDER THEY APPEAR in the article and return JSON for a sequential flow diagram.
+
+Return format:
+{
+  "nodes": [
+    {"id": "start", "label": "Introduction", "type": "main"},
+    {"id": "p1", "label": "First key point (as it appears)"},
+    {"id": "p2", "label": "Second key point"},
+    {"id": "p3", "label": "Third key point"},
+    {"id": "end", "label": "Conclusion", "type": "main"}
+  ],
+  "edges": [
+    {"from": "start", "to": "p1"},
+    {"from": "p1", "to": "p2"},
+    {"from": "p2", "to": "p3"},
+    {"from": "p3", "to": "end"}
+  ]
+}
 
 Rules:
-- Start with: graph LR
-- Use format: NodeID["Point description"]
-- Connect sequentially: A --> B --> C
-- Keep each point under 60 characters
-- Use simple node IDs (A, B, C, etc)
-- Start with Start([Start]) and end with End([End])
-- No special characters in labels except spaces
-- Return ONLY the Mermaid code, no explanations`;
+- Follow article flow from beginning to end
+- 4-6 points total (sequential)
+- Keep labels under 60 characters
+- Connect in reading order
+- Return ONLY JSON`;
 
       case 'concepts':
-        return basePrompt + `Generate ONLY valid Mermaid syntax for a concept map (graph TB) showing the main concept and 4-6 related concepts with their relationships.
+        return basePrompt + `Extract main concepts and relationships, return JSON for a concept map.
+
+Return format:
+{
+  "nodes": [
+    {"id": "main", "label": "Central Concept", "type": "main"},
+    {"id": "c1", "label": "Related Concept 1"},
+    {"id": "c2", "label": "Related Concept 2"}
+  ],
+  "edges": [
+    {"from": "main", "to": "c1"},
+    {"from": "main", "to": "c2", "type": "secondary"}
+  ]
+}
 
 Rules:
-- Start with: graph TB
-- Use format: NodeID["Concept name"]
-- Use different arrow types: --> for primary, -.-> for secondary
-- Keep concept names under 40 characters
-- Use simple node IDs (Main, C1, C2, etc)
-- Maximum 7 nodes total
-- No special characters in labels except spaces
-- Return ONLY the Mermaid code, no explanations`;
+- 4-7 nodes total
+- Keep labels under 40 characters
+- Use "type": "secondary" for weaker connections
+- Return ONLY JSON`;
 
       default:
         return '';
     }
-  };
-
-  const cleanMermaidCode = (code: string): string => {
-    code = code.replace(/```mermaid\n?/g, '').replace(/```\n?/g, '');
-    code = code.trim();
-    
-    if (!code.startsWith('graph ')) {
-      throw new Error('Invalid Mermaid syntax: must start with "graph"');
-    }
-    
-    return code;
   };
 
   return (
@@ -196,11 +323,30 @@ Rules:
                 <p>Error: {errors[tab]}</p>
               </div>
             ) : (
-              <div
-                className="diagram-content visible"
-                ref={el => diagramRefs.current[tab] = el}
-                dangerouslySetInnerHTML={{ __html: diagrams[tab] }}
-              />
+              <div className="diagram-content visible">
+                {expandingNode && activeTab === tab && (
+                  <div style={{ 
+                    position: 'absolute', 
+                    top: '10px', 
+                    right: '10px', 
+                    background: '#86efac', 
+                    padding: '8px 12px', 
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    color: '#166534',
+                    fontWeight: '500',
+                    zIndex: 10
+                  }}>
+                    Expanding node...
+                  </div>
+                )}
+                <FlowDiagram
+                  nodes={diagrams[tab].nodes}
+                  edges={diagrams[tab].edges}
+                  type={tab}
+                  onNodeClick={activeTab === tab ? handleNodeClick : undefined}
+                />
+              </div>
             )}
           </div>
         ))}
@@ -208,4 +354,3 @@ Rules:
     </>
   );
 };
-

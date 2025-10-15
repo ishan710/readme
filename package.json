@@ -8,12 +8,14 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
-    "mermaid": "^10.6.1",
+    "dagre": "^0.8.5",
     "react": "^18.2.0",
-    "react-dom": "^18.2.0"
+    "react-dom": "^18.2.0",
+    "reactflow": "^11.10.4"
   },
   "devDependencies": {
     "@types/chrome": "^0.0.254",
+    "@types/dagre": "^0.7.52",
     "@types/react": "^18.2.45",
     "@types/react-dom": "^18.2.18",
     "copy-webpack-plugin": "^11.0.0",
